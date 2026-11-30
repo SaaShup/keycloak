@@ -8,7 +8,7 @@ IMPORT_DIR="/opt/keycloak/data/import"
 : "${KEYCLOAK_REALM:=paashup}"
 : "${KEYCLOAK_ADMIN_GROUP:=SaasHup-Admins}"
 : "${KEYCLOAK_SEED_USERNAME:=saashup}"
-: "${KEYCLOAK_SEED_PASSWORD:=saashup}"
+: "${KEYCLOAK_SEED_PASSWORD:=}"
 : "${KEYCLOAK_SEED_EMAIL:=contact@saashup.com}"
 : "${GRAFANA_OIDC_CLIENT_ID:=grafana}"
 : "${GRAFANA_OIDC_CLIENT_SECRET:=}"
@@ -32,6 +32,7 @@ IMPORT_DIR="/opt/keycloak/data/import"
 : "${THEME_BACKGROUND_URL:=../img/keycloak-bg-darken.svg}"
 : "${THEME_LOGO_WIDTH:=220px}"
 : "${THEME_LOGO_HEIGHT:=80px}"
+: "${THEME_REALMS:=}"
 
 generate_secret() {
   head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32
@@ -112,15 +113,24 @@ if [[ ${#providers[@]} -gt 0 ]]; then
   IDENTITY_PROVIDERS_JSON="[$(IFS=,; echo "${providers[*]}")]"
 fi
 
+# No default password here, same reasoning as KC_BOOTSTRAP_ADMIN_PASSWORD:
+# no image should ship with a hardcoded, well-known user/password. Without
+# it, the seed user is simply not created.
+SEED_USERS_JSON="[]"
+if [[ -n "$KEYCLOAK_SEED_PASSWORD" ]]; then
+  SEED_USERS_JSON=$(printf '[{"username":"%s","email":"%s","emailVerified":true,"enabled":true,"firstName":"%s","lastName":"SaaShup","credentials":[{"type":"password","value":"%s","temporary":false}],"groups":["/%s","/PaaSBox-Writers"]}]' \
+    "$KEYCLOAK_SEED_USERNAME" "$KEYCLOAK_SEED_EMAIL" "$KEYCLOAK_SEED_USERNAME" "$KEYCLOAK_SEED_PASSWORD" "$KEYCLOAK_ADMIN_GROUP")
+else
+  echo "KEYCLOAK_SEED_PASSWORD is empty: skipping creation of the seed user '${KEYCLOAK_SEED_USERNAME}'" >&2
+fi
+
 mkdir -p "$IMPORT_DIR"
 REALM_FILE="${IMPORT_DIR}/${KEYCLOAK_REALM}-realm.json"
 
 sed \
   -e "s|\${KEYCLOAK_REALM}|$(sed_escape "$KEYCLOAK_REALM")|g" \
   -e "s|\${KEYCLOAK_ADMIN_GROUP}|$(sed_escape "$KEYCLOAK_ADMIN_GROUP")|g" \
-  -e "s|\${KEYCLOAK_SEED_USERNAME}|$(sed_escape "$KEYCLOAK_SEED_USERNAME")|g" \
-  -e "s|\${KEYCLOAK_SEED_PASSWORD}|$(sed_escape "$KEYCLOAK_SEED_PASSWORD")|g" \
-  -e "s|\${KEYCLOAK_SEED_EMAIL}|$(sed_escape "$KEYCLOAK_SEED_EMAIL")|g" \
+  -e "s|\${SEED_USERS_JSON}|$(sed_escape "$SEED_USERS_JSON")|g" \
   -e "s|\${GRAFANA_OIDC_CLIENT_ID}|$(sed_escape "$GRAFANA_OIDC_CLIENT_ID")|g" \
   -e "s|\${GRAFANA_OIDC_CLIENT_SECRET}|$(sed_escape "$GRAFANA_OIDC_CLIENT_SECRET")|g" \
   -e "s|\${GRAFANA_OIDC_REDIRECT_URI}|$(sed_escape "$GRAFANA_OIDC_REDIRECT_URI")|g" \
@@ -163,5 +173,64 @@ for theme in login admin; do
     -e "s|\${WEB_ORIGIN}|$(sed_escape "$WEB_ORIGIN")|g" \
     "/opt/keycloak/paashup/${theme}-theme-template.properties" > "/opt/keycloak/themes/paashup/${theme}/theme.properties"
 done
+
+# ${KEYCLOAK_REALM} is themed by realm-template.json at import time. Any
+# *other* realm listed in THEME_REALMS already exists on the server (it's
+# not created by this script), so it has to be themed via the admin REST
+# API once Keycloak is up, using kcadm.sh (no curl/jq in this image).
+EXTRA_THEME_REALMS=()
+if [[ -n "$THEME_REALMS" ]]; then
+  IFS=', ' read -ra _requested_theme_realms <<< "$THEME_REALMS"
+  for realm in "${_requested_theme_realms[@]}"; do
+    [[ -z "$realm" ]] && continue
+    if [[ "$realm" == "master" ]]; then
+      echo "THEME_REALMS: skipping 'master', it is never themed" >&2
+      continue
+    fi
+    if [[ "$realm" == "$KEYCLOAK_REALM" ]]; then
+      continue
+    fi
+    EXTRA_THEME_REALMS+=("$realm")
+  done
+fi
+
+# Keycloak explicitly warns, and docs.keycloak.org/server/containers
+# recommends, that it must be PID 1 (via `exec`) for graceful shutdown to
+# work. So THEME_REALMS is applied from a detached background job started
+# *before* the exec below, instead of wrapping/backgrounding kc.sh itself.
+if [[ ${#EXTRA_THEME_REALMS[@]} -gt 0 ]]; then
+  if [[ -z "${KC_BOOTSTRAP_ADMIN_PASSWORD:-}" ]]; then
+    echo "THEME_REALMS is set but KC_BOOTSTRAP_ADMIN_PASSWORD is empty: cannot reach the admin API, skipping theming of ${EXTRA_THEME_REALMS[*]}" >&2
+  else
+    : "${KC_HTTP_PORT:=8080}"
+    KC_SERVER_URL="http://127.0.0.1:${KC_HTTP_PORT}${KC_HTTP_RELATIVE_PATH:-}"
+    (
+      kcadm_creds=(--no-config --server "$KC_SERVER_URL" --realm master \
+        --user "${KC_BOOTSTRAP_ADMIN_USERNAME:-admin}" --password "$KC_BOOTSTRAP_ADMIN_PASSWORD")
+
+      ready=0
+      for _ in $(seq 1 60); do
+        if /opt/keycloak/bin/kcadm.sh get "realms/master" "${kcadm_creds[@]}" >/dev/null 2>&1; then
+          ready=1
+          break
+        fi
+        sleep 2
+      done
+
+      if [[ "$ready" -ne 1 ]]; then
+        echo "Gave up waiting for Keycloak to apply THEME_REALMS to ${EXTRA_THEME_REALMS[*]}" >&2
+      else
+        for realm in "${EXTRA_THEME_REALMS[@]}"; do
+          if /opt/keycloak/bin/kcadm.sh update "realms/${realm}" -s loginTheme=paashup -s adminTheme=paashup "${kcadm_creds[@]}" >/dev/null 2>&1; then
+            echo "Applied paashup theme to realm '${realm}'"
+          else
+            echo "Failed to apply paashup theme to realm '${realm}' (does it exist?)" >&2
+          fi
+        done
+      fi
+    ) &
+    disown
+  fi
+fi
 
 exec /opt/keycloak/bin/kc.sh "$@" --import-realm

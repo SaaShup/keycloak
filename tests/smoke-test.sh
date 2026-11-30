@@ -26,10 +26,7 @@ check_nonempty() { # description, actual
   if [[ -n "$2" && "$2" != "null" ]]; then pass "$1"; else fail "$1 (empty)"; fi
 }
 
-start() { # docker run args...
-  cleanup
-  docker run -d --name "$NAME" -p "$PORT:8080" \
-    -e KC_BOOTSTRAP_ADMIN_PASSWORD="$ADMIN_PASSWORD" "$@" "$IMAGE" start-dev >/dev/null
+wait_ready() {
   for _ in $(seq 1 90); do
     curl -fs "http://localhost:$PORT/auth/realms/master" >/dev/null 2>&1 && return 0
     sleep 2
@@ -38,7 +35,35 @@ start() { # docker run args...
   echo "Keycloak did not start" >&2; exit 1
 }
 
+start() { # docker run args...
+  cleanup
+  docker run -d --name "$NAME" -p "$PORT:8080" \
+    -e KC_BOOTSTRAP_ADMIN_PASSWORD="$ADMIN_PASSWORD" "$@" "$IMAGE" start-dev >/dev/null
+  wait_ready
+}
+
+# Like start(), but with "start" instead of "start-dev": "start-dev" forces
+# an in-memory DB, wiping anything created after boot on every restart. Case
+# 3 needs data (a realm created via the admin API) to survive a restart.
+start_persistent() { # docker run args...
+  cleanup
+  docker run -d --name "$NAME" -p "$PORT:8080" \
+    -e KC_BOOTSTRAP_ADMIN_PASSWORD="$ADMIN_PASSWORD" "$@" "$IMAGE" start >/dev/null
+  wait_ready
+}
+
 api() { curl -fs -H "Authorization: Bearer $TOKEN" "http://localhost:$PORT/auth/admin/realms/$1"; }
+api_post() { curl -fs -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d "$2" "http://localhost:$PORT/auth/admin/realms${1:+/$1}"; }
+
+# Polls docker logs for a pattern (THEME_REALMS theming runs in the
+# background, so it can lag a bit after Keycloak itself is ready).
+wait_for_log() { # pattern, timeout seconds
+  for _ in $(seq 1 "${2:-30}"); do
+    docker logs "$NAME" 2>&1 | grep -qF "$1" && return 0
+    sleep 1
+  done
+  return 1
+}
 
 login() {
   TOKEN="$(curl -fs -d client_id=admin-cli -d username=admin -d "password=$ADMIN_PASSWORD" \
@@ -60,11 +85,13 @@ css_var() { grep -oE -e "--$1: [^;]*" <<<"$CSS" | head -1 | sed "s/^--$1: //"; }
 REALM=paashup
 
 echo "== Case 1: defaults (BASE_DOMAIN only)"
-start -e BASE_DOMAIN=example.com
+start -e BASE_DOMAIN=example.com -e KEYCLOAK_SEED_PASSWORD=seed-pw
 login
 check "realm exists" "$(api "$REALM" | jq -r .realm)" "$REALM"
 check "admin group exists" "$(api "$REALM/groups?search=SaasHup-Admins" | jq -r '.[0].name')" "SaasHup-Admins"
+SEED_USER_ID="$(api "$REALM/users?username=saashup&exact=true" | jq -r '.[0].id')"
 check "seed user exists" "$(api "$REALM/users?username=saashup&exact=true" | jq -r '.[0].username')" "saashup"
+check "seed user groups" "$(api "$REALM/users/$SEED_USER_ID/groups" | jq -r '[.[].name]|sort|join(",")')" "PaaSBox-Writers,SaasHup-Admins"
 
 G="$(client grafana)"; S="$(client saashup)"
 check "grafana redirectUris" "$(jq -r '.redirectUris|join(",")' <<<"$G")" "https://example.com/dashboard/login/generic_oauth"
@@ -107,6 +134,7 @@ start -e BASE_DOMAIN=example.com -e KEYCLOAK_REALM=other \
 login
 REALM=other
 check "custom realm exists" "$(api "$REALM" | jq -r .realm)" "other"
+check "no seed user without KEYCLOAK_SEED_PASSWORD" "$(api "$REALM/users?username=saashup&exact=true" | jq -r 'length')" "0"
 G="$(client grafana)"; S="$(client saashup)"
 check "grafana post logout override" "$(jq -r '.attributes["post.logout.redirect.uris"]' <<<"$G")" "https://logout.example.org/bye"
 check "saashup post logout override" "$(jq -r '.attributes["post.logout.redirect.uris"]' <<<"$S")" "https://a.example.org/*##https://b.example.org/*"
@@ -122,6 +150,25 @@ check "card top color follows primary" "$(css_var keycloak-card-top-color)" "#8F
 check "secondary color override (button hover)" "$(css_var pf-v5-global--primary-color--200)" "#5a6419"
 check "link color is secondary" "$(css_var pf-v5-global--link--Color)" "#5a6419"
 check "link hover color is secondary" "$(css_var pf-v5-global--link--Color--hover)" "#5a6419"
+
+echo "== Case 3: THEME_REALMS applies the theme to other, pre-existing realms"
+start_persistent -e BASE_DOMAIN=example.com -e THEME_REALMS='extra, master'
+login
+wait_for_log "THEME_REALMS: skipping 'master'" 60
+check "master realm is skipped" "$?" "0"
+wait_for_log "Failed to apply paashup theme to realm 'extra'" 60
+check "extra realm not themed before it exists" "$?" "0"
+check "master theme untouched" "$(api master | jq -r '.loginTheme // "null"')" "null"
+
+check "create realm extra" "$(api_post "" '{"realm":"extra","enabled":true}')" "201"
+docker restart "$NAME" >/dev/null
+wait_ready
+login
+wait_for_log "Applied paashup theme to realm 'extra'" 60
+check "extra realm themed after restart" "$?" "0"
+check "extra loginTheme" "$(api extra | jq -r .loginTheme)" "paashup"
+check "extra adminTheme" "$(api extra | jq -r .adminTheme)" "paashup"
+check "master theme still untouched" "$(api master | jq -r '.loginTheme // "null"')" "null"
 
 echo
 if [[ $FAILED -eq 0 ]]; then echo "All checks passed"; else echo "Some checks failed"; exit 1; fi

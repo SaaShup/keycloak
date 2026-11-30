@@ -9,10 +9,12 @@ Custom Keycloak image for Paashups, preconfigured with realms, clients and theme
   `kc.sh start --import-realm`. Keycloak's realm import is idempotent
   (existing realms are left alone), so this is safe to run on every restart.
 - The realm import creates: the `paashup` realm, the `SaasHup-Admins` group,
-  a seed user in that group, the `paasbox-write` realm role and the
-  `PaaSBox-Writers` group mapped to it, the `grafana`, `saashup` and `paasbox` OIDC clients (with
-  their secrets, redirect URIs and protocol mappers), and, if credentials are
-  supplied, the `google`/`github` identity providers.
+  the `paasbox-write` realm role and the `PaaSBox-Writers` group mapped to
+  it, the `grafana`, `saashup` and `paasbox` OIDC clients (with their
+  secrets, redirect URIs and protocol mappers), and, if credentials are
+  supplied, the `google`/`github` identity providers. If
+  `KEYCLOAK_SEED_PASSWORD` is set, it also creates a seed user in both the
+  `SaasHup-Admins` and `PaaSBox-Writers` groups.
 - A `paashup` login theme and a `paashup` admin console theme (both extend
   Keycloak's built-in `keycloak.v2`) are baked in. Logo, app name, accent
   color and login background are set per deployment from env vars — see
@@ -33,6 +35,12 @@ accessed as `localhost` — which you can't do once you're behind Traefik on a
 real domain, so you'd be locked out of the admin console. This is on purpose:
 no image should ship with a hardcoded admin password.
 
+**`KEYCLOAK_SEED_PASSWORD` has no default either, for the same reason.**
+Unlike the admin password, there's no corresponding "locked out" risk, so
+instead of blocking startup, the seed user is simply not created when it's
+unset (a warning is logged). Set it explicitly to get a ready-to-use
+`SaasHup-Admins`/`PaaSBox-Writers` account.
+
 Used to render the realm import (all optional, sensible defaults shown):
 
 | Variable | Default |
@@ -41,7 +49,7 @@ Used to render the realm import (all optional, sensible defaults shown):
 | `KEYCLOAK_REALM` | `paashup` |
 | `KEYCLOAK_ADMIN_GROUP` | `SaasHup-Admins` |
 | `KEYCLOAK_SEED_USERNAME` | `saashup` |
-| `KEYCLOAK_SEED_PASSWORD` | `saashup` |
+| `KEYCLOAK_SEED_PASSWORD` | *(empty — seed user skipped if unset)* |
 | `KEYCLOAK_SEED_EMAIL` | `contact@saashup.com` |
 | `GRAFANA_OIDC_CLIENT_ID` | `grafana` |
 | `GRAFANA_OIDC_CLIENT_SECRET` | *(empty)* |
@@ -63,6 +71,7 @@ Used to render the realm import (all optional, sensible defaults shown):
 | `THEME_PRIMARY_COLOR` | `#0d6efd` |
 | `THEME_SECONDARY_COLOR` | `color-mix(in srgb, $THEME_PRIMARY_COLOR 75%, black)` (primary, 25% darker) |
 | `THEME_BACKGROUND_URL` | `../img/keycloak-bg-darken.svg` (Keycloak's own default) |
+| `THEME_REALMS` | *(empty)* — comma/space-separated list of **other** realms to also theme (see [Branding](#branding)) |
 
 ## Branding
 
@@ -94,6 +103,21 @@ every time, just re-skinned from env vars on start. It also means the
 SaaShup logo (`theme/paashup/login/resources/img/saashup-logo.svg`) and
 background (`theme/paashup/login/resources/img/saashup-bg.svg`) are baked
 into the image and used unless overridden.
+
+By default the `paashup` theme is only applied to `${KEYCLOAK_REALM}`, since
+that's the only realm this image creates. To also apply it to realms that
+already exist on the same Keycloak server (created elsewhere, not by this
+import), list them in `THEME_REALMS`, e.g.
+`THEME_REALMS=customer-a,customer-b`. `master` can never be included (it's
+silently skipped if listed) — only the realms this image creates or manages
+should be re-skinned.
+
+Since those realms aren't part of the JSON import, they're themed after
+startup through the admin REST API (`kcadm.sh`, logged in as
+`KC_BOOTSTRAP_ADMIN_USERNAME`/`KC_BOOTSTRAP_ADMIN_PASSWORD`), so
+`KC_BOOTSTRAP_ADMIN_PASSWORD` must be set for `THEME_REALMS` to have any
+effect — if it's missing, a warning is logged and only `${KEYCLOAK_REALM}`
+ends up themed, same as without `THEME_REALMS`.
 
 The rendered CSS is written as `brand-<content hash>.css` (and referenced from
 both themes' `theme.properties`), so its URL changes whenever a branding env
