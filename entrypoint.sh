@@ -17,6 +17,7 @@ IMPORT_DIR="/opt/keycloak/data/import"
 : "${SAASHUP_OIDC_CLIENT_SECRET:=}"
 : "${SAASHUP_OIDC_REDIRECT_PATH:=/oidc/callback}"
 : "${SAASHUP_OIDC_REDIRECT_URI:=https://${BASE_DOMAIN}${SAASHUP_OIDC_REDIRECT_PATH}}"
+: "${SAASHUP_DIRECT_GRANT_ENABLED:=true}"
 : "${PAASBOX_OIDC_CLIENT_ID:=paasbox}"
 : "${PAASBOX_OIDC_CLIENT_SECRET:=}"
 : "${PAASBOX_OIDC_REDIRECT_URI:=https://${BASE_DOMAIN}/datacenter/*}"
@@ -47,6 +48,15 @@ fi
 
 if [[ -z "$PAASBOX_OIDC_CLIENT_SECRET" ]]; then
   PAASBOX_OIDC_CLIENT_SECRET="$(generate_secret)"
+fi
+
+# Anything other than a literal "false" means enabled, same convention as
+# SaaShup's own OIDC_ENABLED. This is a raw (unquoted) JSON boolean in
+# realm-template.json, so it must normalize to exactly "true"/"false".
+if [[ "${SAASHUP_DIRECT_GRANT_ENABLED,,}" == "false" ]]; then
+  SAASHUP_DIRECT_GRANT_ENABLED=false
+else
+  SAASHUP_DIRECT_GRANT_ENABLED=true
 fi
 
 mime_type_for() {
@@ -127,6 +137,7 @@ sed \
   -e "s|\${SAASHUP_OIDC_CLIENT_ID}|$(sed_escape "$SAASHUP_OIDC_CLIENT_ID")|g" \
   -e "s|\${SAASHUP_OIDC_CLIENT_SECRET}|$(sed_escape "$SAASHUP_OIDC_CLIENT_SECRET")|g" \
   -e "s|\${SAASHUP_OIDC_REDIRECT_URI}|$(sed_escape "$SAASHUP_OIDC_REDIRECT_URI")|g" \
+  -e "s|\${SAASHUP_DIRECT_GRANT_ENABLED}|$(sed_escape "$SAASHUP_DIRECT_GRANT_ENABLED")|g" \
   -e "s|\${GRAFANA_POST_LOGOUT_REDIRECT_URIS}|$(sed_escape "$GRAFANA_POST_LOGOUT_REDIRECT_URIS")|g" \
   -e "s|\${SAASHUP_POST_LOGOUT_REDIRECT_URIS}|$(sed_escape "$SAASHUP_POST_LOGOUT_REDIRECT_URIS")|g" \
   -e "s|\${PAASBOX_OIDC_CLIENT_ID}|$(sed_escape "$PAASBOX_OIDC_CLIENT_ID")|g" \

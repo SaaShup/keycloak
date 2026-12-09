@@ -73,6 +73,9 @@ check "grafana post logout uris" "$(jq -r '.attributes["post.logout.redirect.uri
 check "saashup redirectUris" "$(jq -r '.redirectUris|join(",")' <<<"$S")" "https://example.com/oidc/callback"
 check "saashup webOrigins" "$(jq -r '.webOrigins|join(",")' <<<"$S")" "https://example.com"
 check "saashup post logout uris" "$(jq -r '.attributes["post.logout.redirect.uris"]' <<<"$S")" "https://example.com/*"
+check "saashup direct grants enabled by default" "$(jq -r '.directAccessGrantsEnabled' <<<"$S")" "true"
+AUD_MAPPER="$(jq -r '.protocolMappers[] | select(.name=="saashup-audience") | .config["included.client.audience"]' <<<"$S")"
+check "saashup audience mapper targets its own client id" "$AUD_MAPPER" "saashup"
 check_nonempty "grafana secret generated" "$(api "$REALM/clients/$(jq -r .id <<<"$G")/client-secret" | jq -r .value)"
 P="$(client paasbox)"
 check "paasbox redirectUris" "$(jq -r '.redirectUris|join(",")' <<<"$P")" "https://example.com/datacenter/*"
@@ -103,13 +106,15 @@ start -e BASE_DOMAIN=example.com -e KEYCLOAK_REALM=other \
   -e SAASHUP_POST_LOGOUT_REDIRECT_URIS=https://a.example.org/*##https://b.example.org/* \
   -e GOOGLE_CLIENT_ID=gid -e GOOGLE_CLIENT_SECRET=gsecret \
   -e GITHUB_CLIENT_ID=hid -e GITHUB_CLIENT_SECRET=hsecret \
-  -e THEME_PRIMARY_COLOR='#8F9E29' -e THEME_SECONDARY_COLOR='#5a6419'
+  -e THEME_PRIMARY_COLOR='#8F9E29' -e THEME_SECONDARY_COLOR='#5a6419' \
+  -e SAASHUP_DIRECT_GRANT_ENABLED=false
 login
 REALM=other
 check "custom realm exists" "$(api "$REALM" | jq -r .realm)" "other"
 G="$(client grafana)"; S="$(client saashup)"
 check "grafana post logout override" "$(jq -r '.attributes["post.logout.redirect.uris"]' <<<"$G")" "https://logout.example.org/bye"
 check "saashup post logout override" "$(jq -r '.attributes["post.logout.redirect.uris"]' <<<"$S")" "https://a.example.org/*##https://b.example.org/*"
+check "saashup direct grants override" "$(jq -r '.directAccessGrantsEnabled' <<<"$S")" "false"
 check "grafana fixed secret" "$(api "$REALM/clients/$(jq -r .id <<<"$G")/client-secret" | jq -r .value)" "fixed-grafana-secret"
 check "idp aliases" "$(api "$REALM/identity-provider/instances" | jq -r '[.[].alias]|sort|join(",")')" "github,google"
 check "idps use auto-link flow" "$(api "$REALM/identity-provider/instances" | jq -r '[.[].firstBrokerLoginFlowAlias]|unique|join(",")')" "first broker login auto-link"
