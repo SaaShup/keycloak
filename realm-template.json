@@ -61,7 +61,7 @@
       "protocol": "openid-connect",
       "publicClient": false,
       "standardFlowEnabled": true,
-      "directAccessGrantsEnabled": false,
+      "directAccessGrantsEnabled": ${SAASHUP_DIRECT_GRANT_ENABLED},
       "secret": "${SAASHUP_OIDC_CLIENT_SECRET}",
       "redirectUris": [ "${SAASHUP_OIDC_REDIRECT_URI}" ],
       "attributes": { "post.logout.redirect.uris": "${SAASHUP_POST_LOGOUT_REDIRECT_URIS}" },

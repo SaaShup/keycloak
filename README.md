@@ -33,6 +33,22 @@ accessed as `localhost` — which you can't do once you're behind Traefik on a
 real domain, so you'd be locked out of the admin console. This is on purpose:
 no image should ship with a hardcoded admin password.
 
+**`KEYCLOAK_SEED_PASSWORD` has no default either, for the same reason.**
+Unlike the admin password, there's no corresponding "locked out" risk, so
+instead of blocking startup, the seed user is simply not created when it's
+unset (a warning is logged). Set it explicitly to get a ready-to-use
+`SaasHup-Admins`/`PaaSBox-Writers` account.
+
+**`SAASHUP_DIRECT_GRANT_ENABLED` defaults to `true`.** The `saashup` client
+already carries an audience mapper that stamps every token it issues with
+`aud: ${SAASHUP_OIDC_CLIENT_ID}` (`saashup` by default).
+`KEYCLOAK_SEED_PASSWORD` can be used right away to get a bearer token for the
+SaaShup API — see [Getting a bearer token](#getting-a-bearer-token). Set it
+to `false` to turn this off and only allow the `saashup` client to sign in
+through the authorization-code flow (no resource owner password grant),
+e.g. for a production deployment that wants to avoid the password grant
+entirely.
+
 Used to render the realm import (all optional, sensible defaults shown):
 
 | Variable | Default |
@@ -50,6 +66,7 @@ Used to render the realm import (all optional, sensible defaults shown):
 | `SAASHUP_OIDC_CLIENT_SECRET` | *(empty)* |
 | `SAASHUP_OIDC_REDIRECT_PATH` | `/oidc/callback` |
 | `SAASHUP_OIDC_REDIRECT_URI` | `https://${BASE_DOMAIN}${SAASHUP_OIDC_REDIRECT_PATH}` |
+| `SAASHUP_DIRECT_GRANT_ENABLED` | `true` |
 | `GRAFANA_POST_LOGOUT_REDIRECT_URIS` | `https://${BASE_DOMAIN}/dashboard##https://${BASE_DOMAIN}/dashboard/*` |
 | `SAASHUP_POST_LOGOUT_REDIRECT_URIS` | `https://${BASE_DOMAIN}/*` |
 | `PAASBOX_OIDC_CLIENT_ID` | `paasbox` |
